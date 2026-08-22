@@ -2,16 +2,19 @@
 
 A persistent, crash-safe key-value database with a Redis-compatible (RESP) network protocol — built as a 7th-semester final year project.
 
-## Status: Phase 1 complete (storage engine prototype)
+## Status: Phase 1b complete (storage engine + B+ tree index)
 
 What exists right now:
 
 - **Append-only on-disk file format** with a fixed superblock (`persistkv/storage/binary_format.py`) holding the current tree root pointer and entry count.
 - **Atomic, durable commit** (`persistkv/storage/storage.py`): new data is appended and fsynced *before* the superblock is overwritten, so a crash mid-write can never corrupt the file — a reopen just finds the last good root.
-- **Immutable, copy-on-write binary search tree** (`persistkv/storage/tree.py`) as the index structure — this is the Phase 1 prototype the synopsis calls for, to be upgraded to a B+ tree in Phase 1b.
-- **Public `Database` API** (`persistkv/storage/database.py`): `get`, `set`, `delete`, `mget`, `mset`, `keys`, `items`, `commit`, `close`.
-- **13 passing unit/durability tests** (`tests/test_storage_engine.py`), including a test that proves an uncommitted write is lost on "crash" (close without commit) and a test that proves a committed write survives reopening the file.
+- **Two pluggable, copy-on-write index implementations**, both sitting behind the exact same `Database` API:
+  - `persistkv/storage/tree.py` — the original Phase 1 BST prototype.
+  - `persistkv/storage/bplus_tree.py` — the Phase 1b B+ tree upgrade, with node splitting on insert and configurable branching factor (`order`). **This is now the default.**
+- **Public `Database` API** (`persistkv/storage/database.py`): `get`, `set`, `delete`, `mget`, `mset`, `keys`, `items`, `commit`, `close`. `Database(path, index="bplus"|"bst", order=N)` picks the backend.
+- **24 passing tests** across `tests/test_storage_engine.py` (Database-level) and `tests/test_bplus_tree.py` (B+ tree-specific: splitting, deletion, range-scan ordering, durability, and a test that both backends behave identically).
 - **`demo.py`** — run it twice in a row to see data persist across a simulated restart.
+- **`bplus_demo.py`** — prints the B+ tree's actual structure, level by level, as it grows and splits under a deliberately tiny order. Good for actually *seeing* the data structure work, and a good screenshot for the project report.
 
 ## Quickstart
 
@@ -19,8 +22,9 @@ What exists right now:
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest -q          # run the test suite
-python demo.py      # end-to-end persistence demo
+pytest -q             # run the test suite
+python demo.py          # end-to-end persistence demo
+python bplus_demo.py    # watch the B+ tree split as you insert
 ```
 
 ## Project layout
@@ -28,17 +32,22 @@ python demo.py      # end-to-end persistence demo
 ```
 persistkv/
   storage/
-    binary_format.py   # superblock + node record (de)serialization
-    storage.py          # file I/O, append cursor, atomic commit, locking
-    tree.py              # immutable copy-on-write BST index
-    database.py          # public Database API
-  wal/                    # Phase 2: write-ahead log / crash recovery
-  protocol/               # Phase 3: RESP wire protocol + TCP server
+    binary_format.py    # BST superblock + node record (de)serialization
+    bplus_format.py       # B+ tree leaf/internal node (de)serialization
+    storage.py             # file I/O, append cursor, atomic commit, locking
+    tree.py                 # immutable copy-on-write BST index (Phase 1)
+    bplus_tree.py            # immutable copy-on-write B+ tree index (Phase 1b)
+    errors.py                 # shared KeyNotFoundError
+    database.py                 # public Database API (picks the index backend)
+  wal/                            # Phase 2: write-ahead log / crash recovery
+  protocol/                       # Phase 3: RESP wire protocol + TCP server
 tests/
   test_storage_engine.py
-benchmarks/               # Phase 5: throughput/latency vs SQLite & Redis
-docs/                      # storage format spec, RESP protocol spec
+  test_bplus_tree.py
+benchmarks/                       # Phase 5: throughput/latency vs SQLite & Redis
+docs/                              # storage format spec, RESP protocol spec
 demo.py
+bplus_demo.py
 ```
 
 ## Roadmap (per the project synopsis's 14-week plan)
@@ -46,7 +55,7 @@ demo.py
 | Phase | What | Status |
 |---|---|---|
 | 1 | Storage engine: append-only file, BST prototype, atomic commit | Done |
-| 1b | Upgrade BST -> B+ tree for realistic on-disk performance | Next |
+| 1b | Upgrade BST -> B+ tree for realistic on-disk performance | Done |
 | 2 | Write-Ahead Log (WAL) + crash recovery | Not started |
 | 3 | RESP protocol handler + asyncio TCP server (multi-client) | Not started |
 | 4 | Integrate storage + network layer; implement command set | Not started |
@@ -58,4 +67,7 @@ demo.py
 
 - **Why copy-on-write / append-only?** It's what makes atomic commit trivial: since existing node records are never mutated in place, a crash can only ever leave *extra unreferenced bytes* at the end of the file (harmless, reclaimed later by compaction) — never a torn/corrupted node. The superblock update is the single atomic "commit point."
 - **Concurrency model (current):** a single `Database` instance holds an exclusive file lock (via `portalocker`) for its lifetime — this is the "single-writer" half of the synopsis's single-writer/multiple-reader model. Multiple concurrent readers (via MVCC-style snapshot reads on old root pointers) come with the WAL phase.
-- **Known limitation:** the BST is unbalanced, so pathological insert orders (e.g. already-sorted keys) degrade to O(n) lookups. This is intentional for Phase 1 — the B+ tree upgrade (Phase 1b) fixes it while keeping the exact same `Database` public API, so nothing above the tree layer needs to change.
+- **Why B+ tree over BST:** branching factor `order` keeps the tree shallow (height ~ log(n)/log(order) instead of ~log2(n), and a plain BST can degrade to O(n) on sorted insert order). Data lives only in leaves; internal nodes hold routing keys only, keeping them small — the standard reason production engines (SQLite, InnoDB) use B+ trees over plain B-trees.
+- **A real bug we hit and fixed:** the first B+ tree draft linked leaves together with a `next_leaf` pointer for cheap range scans (the textbook trick). Under copy-on-write this is wrong — rewriting one leaf leaves *other* leaves' `next_leaf` pointers stale, since those pointers live outside the current insert's root-to-leaf copy path. A test with shuffled insert order caught the corruption immediately. Fixed by scanning via a tree walk instead (`BPlusTree.in_order`), which only follows parent-child links that path-copying does keep consistent. Worth keeping in the report as a concrete "designed, tested, found a bug, fixed it" story.
+- **Known limitation:** B+ tree deletion removes the key from its leaf and copies the path back to the root, but doesn't rebalance underflowed nodes (no borrowing/merging). Correctness holds — nothing findable becomes unfindable — but node fill factor can get sparse after many deletes. A future compaction pass is the natural fix, deferred the same way real LSM-based engines defer reclamation to background compaction.
+- **Backend compatibility:** the BST and B+ tree use incompatible on-disk node layouts. A file must always be reopened with the same `index=` (and `order=`, for B+ trees) it was created with — nothing in the file currently records which backend wrote it. `_make_index` in `database.py` documents this.

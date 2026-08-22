@@ -31,11 +31,10 @@ from __future__ import annotations
 from typing import Optional
 
 from .binary_format import NULL, NodeRecord
+from .errors import KeyNotFoundError
 from .storage import Storage
 
-
-class KeyNotFoundError(KeyError):
-    pass
+__all__ = ["BinaryTree", "KeyNotFoundError"]
 
 
 class BinaryTree:

@@ -11,11 +11,14 @@ touches tree.py.
 from __future__ import annotations
 
 import os
+import struct
 from typing import Optional
 
 import portalocker
 
 from .binary_format import NULL, NodeRecord, Superblock, SUPERBLOCK_SIZE
+
+_RECORD_LEN_STRUCT = struct.Struct("<I")
 
 
 class Storage:
@@ -70,7 +73,6 @@ class Storage:
             raise ValueError("Attempted to read the NULL address")
         self._fd.seek(addr)
         header = self._fd.read(NodeRecord.header_size())
-        import struct
         key_len, val_len = struct.unpack("<II", header)
         rest = self._fd.read(key_len + val_len + NodeRecord.trailer_size())
         return NodeRecord.unpack_from(header + rest)
@@ -83,6 +85,31 @@ class Storage:
         self._fd.write(data)
         self._write_offset = addr + len(data)
         return addr
+
+    # -- generic length-prefixed records ---------------------------------
+    #
+    # A type-agnostic append/read pair used by the B+ tree index (and
+    # reusable later by the WAL): every record is stored as a 4-byte
+    # little-endian length prefix followed by that many bytes of caller-
+    # defined payload. Unlike write_node/read_node above (which know the
+    # BST's specific on-disk shape), this layer has no opinion about what
+    # the payload means -- bplus_format.py does the (de)serialization.
+
+    def write_record(self, payload: bytes) -> int:
+        """Append an arbitrary byte payload; returns its file offset."""
+        addr = self._write_offset
+        self._fd.seek(addr)
+        self._fd.write(_RECORD_LEN_STRUCT.pack(len(payload)))
+        self._fd.write(payload)
+        self._write_offset = addr + _RECORD_LEN_STRUCT.size + len(payload)
+        return addr
+
+    def read_record(self, addr: int) -> bytes:
+        if addr == NULL:
+            raise ValueError("Attempted to read the NULL address")
+        self._fd.seek(addr)
+        (length,) = _RECORD_LEN_STRUCT.unpack(self._fd.read(_RECORD_LEN_STRUCT.size))
+        return self._fd.read(length)
 
     # -- atomic commit ---------------------------------------------------
 

@@ -1,15 +1,25 @@
 """Public storage-engine API: the `Database` class.
 
 This is the surface the command layer (Phase 3, RESP handlers) and the
-CLI/demo script are meant to call. Everything below it (Storage,
-BinaryTree, binary_format) is an implementation detail that can change
-(e.g. swapped for a B+ tree) without breaking callers of this class.
+CLI/demo script are meant to call. Everything below it (Storage, the
+index implementations, the binary formats) is an implementation detail
+that can change without breaking callers of this class -- which is
+exactly what happened in Phase 1b: the default index switched from the
+plain BST prototype to a B+ tree, and not one line below this class
+needed to change to make that swap.
 
 Usage:
     with Database("mydata.pkv") as db:
         db.set("foo", "bar")
         db.commit()
         db.get("foo")   # -> "bar"
+
+    # Pick the index backend explicitly (e.g. for benchmarking one
+    # against the other, or to reopen a file written with a specific
+    # backend -- a file is NOT interchangeable between backends, see
+    # the warning on _make_index below):
+    with Database("mydata.pkv", index="bst") as db: ...
+    with Database("mydata.pkv", index="bplus", order=64) as db: ...
 """
 
 from __future__ import annotations
@@ -17,16 +27,39 @@ from __future__ import annotations
 from typing import Iterator, Tuple
 
 from .binary_format import NULL
+from .bplus_tree import DEFAULT_MAX_KEYS, BPlusTree
+from .errors import KeyNotFoundError
 from .storage import Storage
-from .tree import BinaryTree, KeyNotFoundError
+from .tree import BinaryTree
 
 __all__ = ["Database", "KeyNotFoundError"]
 
 
+def _make_index(kind: str, storage: Storage, order: int):
+    """Construct the index backend named by `kind`.
+
+    NOTE: the BST and the B+ tree use different, incompatible on-disk
+    node layouts. Which one a given file was *written* with is not
+    currently recorded anywhere in the file itself (that's a natural
+    follow-up: a one-byte "index kind" field in the superblock) -- so
+    reopening a file with the wrong `index=` will read garbage. Always
+    reopen a file with the same `index` (and, for B+ trees, ideally the
+    same `order`) it was created with. The default ("bplus") is what
+    every new file should use unless you have a specific reason (e.g.
+    a benchmark comparing the two) to pick "bst".
+    """
+    if kind == "bplus":
+        return BPlusTree(storage, max_keys=order)
+    if kind == "bst":
+        return BinaryTree(storage)
+    raise ValueError(f"Unknown index kind {kind!r}; expected 'bplus' or 'bst'")
+
+
 class Database:
-    def __init__(self, path: str):
+    def __init__(self, path: str, index: str = "bplus", order: int = DEFAULT_MAX_KEYS):
         self._storage = Storage(path)
-        self._tree = BinaryTree(self._storage)
+        self._index_kind = index
+        self._tree = _make_index(index, self._storage, order)
         # In-memory "working" root: writes update this immediately so a
         # single session sees its own uncommitted writes, but it only
         # becomes durable (survives a crash/close) once commit() runs.

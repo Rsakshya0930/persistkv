@@ -45,7 +45,9 @@ tests/
   test_storage_engine.py
   test_bplus_tree.py
 benchmarks/                       # Phase 5: throughput/latency vs SQLite & Redis
-docs/                              # storage format spec, RESP protocol spec
+docs/
+  storage-format-spec.md            # on-disk format spec (matches the implementation)
+  protocol-spec-draft.md             # RESP protocol design draft for Phase 3
 demo.py
 bplus_demo.py
 ```
@@ -54,6 +56,7 @@ bplus_demo.py
 
 | Phase | What | Status |
 |---|---|---|
+| 1–2 | Literature review, requirement analysis, storage format & protocol design | Done -- `docs/storage-format-spec.md` (matches implementation), `docs/protocol-spec-draft.md` (design draft for Phase 3) |
 | 1 | Storage engine: append-only file, BST prototype, atomic commit | Done |
 | 1b | Upgrade BST -> B+ tree for realistic on-disk performance | Done |
 | 2 | Write-Ahead Log (WAL) + crash recovery | Not started |

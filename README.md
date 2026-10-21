@@ -74,3 +74,19 @@ bplus_demo.py
 - **A real bug we hit and fixed:** the first B+ tree draft linked leaves together with a `next_leaf` pointer for cheap range scans (the textbook trick). Under copy-on-write this is wrong — rewriting one leaf leaves *other* leaves' `next_leaf` pointers stale, since those pointers live outside the current insert's root-to-leaf copy path. A test with shuffled insert order caught the corruption immediately. Fixed by scanning via a tree walk instead (`BPlusTree.in_order`), which only follows parent-child links that path-copying does keep consistent. Worth keeping in the report as a concrete "designed, tested, found a bug, fixed it" story.
 - **Known limitation:** B+ tree deletion removes the key from its leaf and copies the path back to the root, but doesn't rebalance underflowed nodes (no borrowing/merging). Correctness holds — nothing findable becomes unfindable — but node fill factor can get sparse after many deletes. A future compaction pass is the natural fix, deferred the same way real LSM-based engines defer reclamation to background compaction.
 - **Backend compatibility:** the BST and B+ tree use incompatible on-disk node layouts. A file must always be reopened with the same `index=` (and `order=`, for B+ trees) it was created with — nothing in the file currently records which backend wrote it. `_make_index` in `database.py` documents this.
+
+## Running the Redis-compatible server
+
+```
+python -m persistkv.server --db data.db --port 6380      # WAL on by default
+python -c "import redis; r=redis.Redis(port=6380, decode_responses=True); print(r.ping(), r.set('a','1'), r.get('a'))"
+```
+
+Supported: `PING ECHO SET GET DEL EXISTS MGET MSET KEYS DBSIZE RANGE MULTI/EXEC/DISCARD
+COMMAND CLIENT SELECT HELLO(2|3) INFO QUIT`. Every write is durable before its reply.
+Flags: `--no-wal`, `--checkpoint-mb`, `--index`, `--order`, `--log-level`.
+Not supported: auth/TLS, replication, data types other than strings.
+
+Library extras: `Database(path, wal=True)`, `Database(path, readonly=True)` +
+`refresh()` (lock-free snapshot readers), `db.range(a, b)`, `db.compact()`.
+Benchmarks: `python benchmarks/bench.py`. Tests: `pytest -q` (includes crash-injection tests).

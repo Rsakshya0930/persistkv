@@ -1,1 +1,4 @@
-# Write-ahead log / crash recovery -- implemented in Phase 2.
+"""Write-ahead log."""
+from .wal import WAL, WALError
+
+__all__ = ["WAL", "WALError"]

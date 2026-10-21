@@ -260,3 +260,66 @@ notion of "committed" vs "in-flight" becomes relevant.
 | BST algorithms                          | `persistkv/storage/tree.py`                |
 | B+ tree algorithms                        | `persistkv/storage/bplus_tree.py`         |
 | Public API tying it together              | `persistkv/storage/database.py`           |
+
+
+---
+
+# Format version 2 (Phase 2 hardening + WAL)
+
+Files written by this version carry a **v2 superblock**. v1 files are still
+readable and are upgraded in place on first open (the first v2 commit goes to
+slot B, leaving the v1 bytes in slot A intact until a later commit).
+
+## Superblock region (4096 bytes, data still starts at offset 4096)
+
+Two independent 2048-byte slots: **A at offset 0, B at offset 2048**.
+
+| field | type | notes |
+|---|---|---|
+| magic | 8s | `PKVDB002` |
+| version | H | 2 |
+| index_kind | B | 0 unknown (legacy), 1 bst, 2 bplus |
+| (pad) | x | |
+| order | I | B+ tree `max_keys` (0 for bst) |
+| root_addr | Q | 0 = empty tree |
+| entry_count | Q | |
+| txn_id | Q | +1 on every commit |
+| last_lsn | Q | last WAL record folded into this commit |
+| salt | Q | random id; copied into the WAL header |
+| crc32 | I | over all preceding bytes of the slot |
+
+**Open:** read both slots; a slot is valid iff magic and CRC check out; the
+valid slot with the highest `txn_id` wins. **Commit:** fsync appended nodes,
+then write the *other* slot with `txn_id+1` and fsync it. A torn superblock
+write therefore damages only the new slot; the previous commit stays
+readable. If neither slot is valid (and the file is not a v1 file) opening
+raises `CorruptDatabaseError`.
+
+`index_kind` and `order` are recorded, so reopening needs no arguments and a
+conflicting explicit `index=`/`order=` raises `ValueError`.
+
+## Locking
+
+The writer lock is a **separate file** `<db>.lock` (non-blocking exclusive
+lock; a second writer gets `DatabaseLockedError` immediately). The data file
+is never locked, so read-only snapshot readers work on Windows too.
+
+## Write-ahead log (`<db>.wal`, optional)
+
+Header: `PKVWAL01` + salt (must equal the superblock salt, else the log is
+refused). Records: `body_len(I) crc32(I) body`; body = `lsn(Q)` + one op or a
+BATCH (atomic: one CRC). Ops: SET, DEL, BATCH.
+`Database.sync()` fsyncs the log (the durability point when WAL is on);
+`commit()` is a checkpoint (tree fsync, superblock with `last_lsn`, then the
+log is reset). Recovery on open: load the best superblock, replay records with
+`lsn > last_lsn`, stop and truncate at the first short/CRC-bad record,
+checkpoint. Opening a database that has un-checkpointed WAL records *without*
+`wal=True` is refused so writes are never silently dropped.
+
+## Compaction
+
+`Database.compact()` bulk-loads the live keys into `<db>.compact` as a
+perfectly packed B+ tree (no copy-on-write garbage), commits it, then swaps it
+over the original with `os.replace` while the writer lock is held. Snapshot
+readers must reopen afterwards. A crash before the swap leaves the original
+untouched (the stray `.compact` is removed by the next compaction).

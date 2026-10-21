@@ -257,3 +257,36 @@ class BPlusTree:
             level = next_level
             depth += 1
         return "\n".join(lines)
+
+
+
+def _even_sizes(n: int, max_size: int):
+    """Split n items into the fewest groups of <= max_size, as evenly as possible."""
+    groups = -(-n // max_size)
+    base, extra = divmod(n, groups)
+    return [base + (1 if i < extra else 0) for i in range(groups)]
+
+
+def bulk_load(storage: Storage, items, n: int, max_keys: int) -> int:
+    """Write a perfectly packed B+ tree for `n` sorted (key, value) pairs
+    straight into `storage` (no copy-on-write garbage); returns the root addr.
+    Streams the leaves; memory is O(n / max_keys)."""
+    from .bplus_format import pack_internal, pack_leaf
+    if n == 0:
+        return NULL
+    it = iter(items)
+    level = []                                  # [(min_key, addr)]
+    for size in _even_sizes(n, max_keys):
+        chunk = [next(it) for _ in range(size)]
+        keys = [k for k, _ in chunk]
+        level.append((keys[0], storage.write_record(pack_leaf(keys, [v for _, v in chunk]))))
+    while len(level) > 1:
+        nxt, i = [], 0
+        for size in _even_sizes(len(level), max_keys + 1):
+            group = level[i:i + size]
+            i += size
+            addr = storage.write_record(
+                pack_internal([k for k, _ in group[1:]], [a for _, a in group]))
+            nxt.append((group[0][0], addr))
+        level = nxt
+    return level[0][1]

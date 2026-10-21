@@ -6,3 +6,11 @@ __pycache__/
 *.egg-info/
 .venv/
 benchmarks/results/
+*.pkv.lock
+*.pkv.wal
+*.db.lock
+*.db.wal
+*.compact
+*.compact.lock
+local_demo/*.db*
+local_demo/

@@ -36,6 +36,7 @@ doubles as a safe "null pointer" sentinel.
 from __future__ import annotations
 
 import struct
+import zlib
 from dataclasses import dataclass
 from typing import Optional
 
@@ -105,3 +106,69 @@ class NodeRecord:
     @staticmethod
     def trailer_size() -> int:
         return NODE_ADDR_STRUCT.size
+
+
+# ---------------------------------------------------------------------------
+# Superblock v2 (format version 2)
+#
+# The 4096-byte superblock region holds TWO independent 2048-byte slots
+# (A at offset 0, B at offset 2048) so the data area still starts at 4096.
+# Each commit writes the slot that is NOT currently authoritative; on open
+# the valid slot (magic + CRC32 ok) with the highest txn_id wins. A torn
+# superblock write therefore damages only the new slot and the previous
+# commit remains readable.
+#
+# Slot layout (little endian), then a CRC32 of those bytes, zero padded:
+#     magic       8s   b"PKVDB002"
+#     version     H    2
+#     index_kind  B    0=unknown(legacy) 1=bst 2=bplus
+#     (pad)       x
+#     order       I    B+ tree max_keys (0 for bst)
+#     root_addr   Q
+#     entry_count Q
+#     txn_id      Q    increases by 1 on every commit
+#     last_lsn    Q    last WAL record folded into this commit
+#     salt        Q    random id, copied into the WAL header
+#     crc32       I
+# ---------------------------------------------------------------------------
+
+MAGIC_V2 = b"PKVDB002"
+FORMAT_VERSION = 2
+SLOT_SIZE = SUPERBLOCK_SIZE // 2
+SLOT_STRUCT = struct.Struct("<8sHBxIQQQQQ")
+_CRC_STRUCT = struct.Struct("<I")
+
+INDEX_UNKNOWN, INDEX_BST, INDEX_BPLUS = 0, 1, 2
+
+
+@dataclass(frozen=True)
+class SuperblockV2:
+    index_kind: int
+    order: int
+    root_addr: int
+    entry_count: int
+    txn_id: int
+    last_lsn: int
+    salt: int
+
+    def pack(self) -> bytes:
+        body = SLOT_STRUCT.pack(MAGIC_V2, FORMAT_VERSION, self.index_kind, self.order,
+                                self.root_addr, self.entry_count, self.txn_id,
+                                self.last_lsn, self.salt)
+        return (body + _CRC_STRUCT.pack(zlib.crc32(body))).ljust(SLOT_SIZE, b"\x00")
+
+    @classmethod
+    def unpack(cls, raw: bytes) -> Optional["SuperblockV2"]:
+        """Return the slot, or None if it is not a valid v2 slot (wrong magic,
+        short, or CRC mismatch -- e.g. a torn write)."""
+        n = SLOT_STRUCT.size
+        if len(raw) < n + _CRC_STRUCT.size or raw[:8] != MAGIC_V2:
+            return None
+        body = bytes(raw[:n])
+        (crc,) = _CRC_STRUCT.unpack_from(raw, n)
+        if zlib.crc32(body) != crc:
+            return None
+        _m, ver, kind, order, root, count, txn, lsn, salt = SLOT_STRUCT.unpack(body)
+        if ver != FORMAT_VERSION:
+            return None
+        return cls(kind, order, root, count, txn, lsn, salt)

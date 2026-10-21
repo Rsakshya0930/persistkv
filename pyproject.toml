@@ -1,6 +1,10 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "persistkv"
-version = "0.1.0"
+version = "0.2.0"
 description = "A persistent key-value database with a Redis-compatible (RESP) network protocol."
 requires-python = ">=3.9"
 dependencies = [
@@ -11,11 +15,14 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "matplotlib>=3.5",
+    "redis",
 ]
 
-[build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+[project.scripts]
+persistkv-server = "persistkv.server:main"
 
 [tool.setuptools.packages.find]
 include = ["persistkv*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

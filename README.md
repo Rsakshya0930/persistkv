@@ -90,3 +90,12 @@ Not supported: auth/TLS, replication, data types other than strings.
 Library extras: `Database(path, wal=True)`, `Database(path, readonly=True)` +
 `refresh()` (lock-free snapshot readers), `db.range(a, b)`, `db.compact()`.
 Benchmarks: `python benchmarks/bench.py`. Tests: `pytest -q` (includes crash-injection tests).
+
+## Documentation
+* Architecture and write path: `docs/img/architecture.png`, `docs/img/writepath.png`
+* On-disk format (v1 + v2, WAL, compaction): `docs/storage-format-spec.md`
+* Network protocol as implemented: `docs/protocol-spec.md`
+* Benchmarks and caveats: `docs/benchmarks.md` | Limitations: `docs/limitations.md`
+* Implementation notes: `docs/implementation-notes.md` | Changes: `CHANGELOG.md`
+
+![architecture](docs/img/architecture.png)

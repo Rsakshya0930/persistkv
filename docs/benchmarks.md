@@ -1,8 +1,7 @@
-# Benchmarks
+﻿# Benchmarks
 
 Tool: `python benchmarks/bench.py [--n N] [--resp-port 6380] [--redis-port 6379]`.
-2,000 operations, 100-byte values, Windows, Python 3.12.4. Add your CPU/RAM/disk
-model when quoting these. "Durable" = acknowledged only after reaching stable storage.
+2,000 operations, 100-byte values, Intel Core i5-13500H (12 cores, 16 threads), 16 GB RAM, 512 GB WD PC SN740 NVMe SSD, Windows 11 Home (build 10.0.26300), Python 3.12.4; Redis 8.10.2 in Docker Desktop (WSL2). "Durable" = acknowledged only after reaching stable storage.
 
 ## Embedded API vs SQLite (median of 3 runs, ops/s)
 | Workload | PersistKV + WAL | PersistKV, commit per write | SQLite (WAL, synchronous=FULL) |
@@ -40,3 +39,4 @@ docker run -d --name redis-mem -p 6381:6379 redis redis-server --appendonly no -
 * Redis traffic passes through Docker's port mapping; PersistKV ran natively.
 * Embedded numbers vary up to ~30% between runs; network numbers are a single run.
 * Reads come from the OS page cache in both systems.
+
